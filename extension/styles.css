@@ -1,0 +1,101 @@
+/* Contenedor principal del panel flotante de resultados. */
+.correctormvp-panel {
+  position: fixed;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  width: min(420px, calc(100vw - 16px));
+  max-height: min(50vh, 360px);
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid #d4dbe5;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 12px 30px rgba(0, 22, 56, 0.15);
+  color: #122034;
+  font-size: 13px;
+  line-height: 1.35;
+  font-family: "Segoe UI", Tahoma, sans-serif;
+}
+
+/* Titulo principal del panel. */
+.correctormvp-panel-title {
+  margin: 0 0 8px;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+/* Texto secundario/informativo del panel. */
+.correctormvp-panel-info {
+  color: #304055;
+  margin: 0 0 8px;
+}
+
+/* Lista de errores detectados. */
+.correctormvp-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Tarjeta individual por cada coincidencia/error. */
+.correctormvp-item {
+  border: 1px solid #e1e8f0;
+  border-radius: 8px;
+  padding: 8px;
+  background: #f8fbff;
+}
+
+/* Fragmento de texto problemático. */
+.correctormvp-fragment {
+  font-weight: 600;
+  color: #11223b;
+  margin-bottom: 4px;
+}
+
+/* Mensaje explicativo del error. */
+.correctormvp-message {
+  margin-bottom: 4px;
+  color: #2c3d51;
+}
+
+/* Texto de sugerencias propuestas por LanguageTool. */
+.correctormvp-suggestions {
+  margin-bottom: 6px;
+  color: #40556e;
+}
+
+/* Boton de accion para copiar/mostrar sugerencias. */
+.correctormvp-copy-btn {
+  border: 1px solid #9eb5d1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #15345a;
+  padding: 4px 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+/* Estado hover del boton de accion. */
+.correctormvp-copy-btn:hover {
+  background: #edf4fd;
+}
+
+/* Linea de estado para confirmar copiado o mensajes de ayuda. */
+.correctormvp-copy-status {
+  margin-bottom: 6px;
+  color: #0f5132;
+  font-size: 12px;
+  min-height: 16px;
+}
+
+/* Subrayado ondulado aplicado en contenteditable al perder foco. */
+.correctormvp-highlight {
+  text-decoration-line: underline;
+  text-decoration-color: #d62828;
+  text-decoration-style: wavy;
+  text-decoration-thickness: 2px;
+  text-decoration-skip-ink: none;
+}

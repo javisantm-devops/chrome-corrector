@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <!-- Metadatos basicos de la pagina de prueba. -->
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CorrectorMVP - Pagina de Prueba</title>
+    <style>
+      /* Tema base en modo claro para pruebas. */
+      :root {
+        color-scheme: light;
+      }
+      /* Layout general de la pagina. */
+      body {
+        margin: 24px;
+        font-family: "Segoe UI", Tahoma, sans-serif;
+        color: #102238;
+        background: #f7f9fc;
+      }
+      /* Titulo principal. */
+      h1 {
+        margin-top: 0;
+      }
+      /* Separacion vertical entre bloques de prueba. */
+      .field {
+        margin-bottom: 18px;
+      }
+      /* Etiquetas de cada campo. */
+      label {
+        display: block;
+        font-weight: 600;
+        margin-bottom: 6px;
+      }
+      /* Estilo comun de controles editables. */
+      textarea,
+      input,
+      [contenteditable="true"] {
+        width: min(900px, 100%);
+        box-sizing: border-box;
+        border: 1px solid #c7d3e4;
+        border-radius: 8px;
+        padding: 10px;
+        font-size: 16px;
+        background: #fff;
+      }
+      /* Ajustes especificos del textarea. */
+      textarea {
+        min-height: 140px;
+        resize: vertical;
+      }
+      /* Altura minima del bloque contenteditable. */
+      #editable {
+        min-height: 120px;
+      }
+      /* Texto auxiliar de instrucciones. */
+      .hint {
+        font-size: 13px;
+        color: #355071;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Campo tipo textarea para probar panel flotante. -->
+    <h1>Prueba de CorrectorMVP</h1>
+
+    <div class="field">
+      <label for="txt">Textarea</label>
+      <textarea id="txt">
+Escribe aquí. Ejemplo con erroes: "Yo fuí al mercao y compre panes".</textarea
+      >
+      <div class="hint">El panel debe aparecer tras ~900ms.</div>
+    </div>
+
+    <!-- Campo input para pruebas rapidas de texto corto. -->
+    <div class="field">
+      <label for="inp">Input texto</label>
+      <input id="inp" type="text" value="Este es un texxto para provar." />
+    </div>
+
+    <!-- Campo contenteditable para validar subrayado en blur. -->
+    <div class="field">
+      <label for="editable">Contenteditable</label>
+      <div id="editable" contenteditable="true">
+        Escribe aquí con erroes. El subrayado aparece al perder foco.
+      </div>
+      <div class="hint">Click fuera del bloque para disparar el blur.</div>
+    </div>
+  </body>
+</html>

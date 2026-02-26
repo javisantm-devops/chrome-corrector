@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "CorrectorMVP",
+  "version": "0.1.0",
+  "description": "MVP de correccion ortografica y gramatical con backend local.",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": [
+    "http://127.0.0.1:8000/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
