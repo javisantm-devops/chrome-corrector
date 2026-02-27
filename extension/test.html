@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CorrectorMVP - Test</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: "Segoe UI", Tahoma, sans-serif;
+        color: #122034;
+        background:
+          radial-gradient(circle at top left, rgba(93, 157, 255, 0.18), transparent 32%),
+          linear-gradient(180deg, #f8fbff 0%, #edf3fb 100%);
+      }
+
+      main {
+        width: min(920px, calc(100vw - 32px));
+        margin: 32px auto;
+        padding: 24px;
+        border: 1px solid #d6e0ec;
+        border-radius: 18px;
+        background: rgba(255, 255, 255, 0.88);
+        box-shadow: 0 18px 40px rgba(15, 35, 61, 0.08);
+        backdrop-filter: blur(10px);
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 30px;
+      }
+
+      p {
+        margin: 0 0 18px;
+        color: #42566f;
+      }
+
+      .stack {
+        display: grid;
+        gap: 18px;
+      }
+
+      label {
+        display: block;
+        margin-bottom: 8px;
+        font-weight: 700;
+      }
+
+      textarea,
+      input,
+      [contenteditable="true"] {
+        width: 100%;
+        padding: 12px 14px;
+        border: 1px solid #c8d6e8;
+        border-radius: 12px;
+        background: #fff;
+        font: inherit;
+        color: inherit;
+      }
+
+      textarea {
+        min-height: 160px;
+        resize: vertical;
+      }
+
+      #editable {
+        min-height: 140px;
+        line-height: 1.45;
+      }
+
+      .hint {
+        margin-top: 8px;
+        font-size: 13px;
+        color: #5c708c;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>CorrectorMVP</h1>
+      <p>Prueba `textarea`, `input` y `contenteditable` con errores en espanol para validar deteccion, debounce y panel flotante.</p>
+
+      <div class="stack">
+        <section>
+          <label for="textarea-test">Textarea</label>
+          <textarea id="textarea-test">Holaa mundo. Este parrafo tienee varios erroes para provar el corrector.</textarea>
+          <div class="hint">Escribe y espera unos 900 ms para ver el panel.</div>
+        </section>
+
+        <section>
+          <label for="input-test">Input</label>
+          <input id="input-test" type="text" value="Este campoo tambien deve marcar erroes." />
+        </section>
+
+        <section>
+          <label for="editable">Contenteditable</label>
+          <div id="editable" contenteditable="true">En este bloqe editable el subrayado aparece cuando pierdes el foco.</div>
+          <div class="hint">Haz clic fuera del bloque para disparar la revision de `contenteditable`.</div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

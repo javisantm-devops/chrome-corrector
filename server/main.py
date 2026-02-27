@@ -20,6 +20,8 @@ LT_SERVER_URL = os.getenv("LT_SERVER_URL", "http://127.0.0.1:8081/v2/check")
 LT_TIMEOUT_SECONDS = float(os.getenv("LT_TIMEOUT_SECONDS", "10"))
 # Limite defensivo de caracteres para evitar cargas excesivas por request.
 MAX_TEXT_LENGTH = 5000
+SUPPORTED_LANGUAGES = {"es-ES", "ca", "en-US"}
+DEFAULT_LANGUAGE = "es-ES"
 
 # Configuracion de logging simple para consola.
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -42,7 +44,20 @@ class CheckRequest(BaseModel):
     """Payload de entrada para la revision."""
 
     text: str = Field(...)
-    language: str = Field(default="es-ES", min_length=2, max_length=16)
+    language: str = Field(default=DEFAULT_LANGUAGE, min_length=2, max_length=16)
+
+
+def normalize_language(value: Any) -> str:
+    """Acepta solo idiomas soportados y cae a es-ES en caso contrario."""
+
+    if not isinstance(value, str):
+        return DEFAULT_LANGUAGE
+
+    normalized = value.strip()
+    if normalized not in SUPPORTED_LANGUAGES:
+        return DEFAULT_LANGUAGE
+
+    return normalized
 
 
 class CheckResponse(BaseModel):
@@ -64,7 +79,7 @@ async def check_text(payload: CheckRequest) -> dict[str, list[dict[str, Any]]]:
 
     # Se recorta el texto para respetar el maximo soportado por este MVP.
     text = payload.text[:MAX_TEXT_LENGTH]
-    language = payload.language
+    language = normalize_language(payload.language)
 
     # Si el texto esta vacio, no se consulta LanguageTool.
     if not text.strip():

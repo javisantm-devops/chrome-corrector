@@ -1,44 +1,312 @@
 (() => {
-  // Content script principal:
-  // observa campos editables, consulta correcciones y muestra resultados en UI.
   const LOG_PREFIX = "[CorrectorMVP]";
   const DEBOUNCE_MS = 900;
   const BACKOFF_MS = 5000;
   const MAX_TEXT_LENGTH = 5000;
   const DEFAULT_LANGUAGE = "es-ES";
+  const SUPPORTED_LANGUAGES = new Set(["es-ES", "ca", "en-US"]);
+  const LANGUAGE_STORAGE_PREFIX = "correctormvp.language.";
+  const LANGUAGE_MODE_AUTO = "auto";
+  const DEBUG = globalThis.DEBUG === true;
+  const PANEL_STYLES = `
+    .correctormvp-badge {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 2147483647;
+      box-sizing: border-box;
+      min-width: 24px;
+      height: 24px;
+      padding: 0 7px;
+      border: 1px solid #d4dbe5;
+      border-radius: 999px;
+      background: #7b8796;
+      box-shadow: 0 8px 20px rgba(0, 22, 56, 0.18);
+      color: #ffffff;
+      font: 700 12px/22px "Segoe UI", Tahoma, sans-serif;
+      text-align: center;
+      cursor: pointer;
+      pointer-events: auto;
+      user-select: none;
+    }
 
-  // Tipos de <input> soportados por el MVP.
+    .correctormvp-badge[data-state="error"] {
+      background: #d62828;
+      border-color: #b61d1d;
+    }
+
+    .correctormvp-badge[data-state="hidden"] {
+      display: none;
+    }
+
+    .correctormvp-panel {
+      position: fixed;
+      z-index: 2147483647;
+      box-sizing: border-box;
+      width: min(420px, calc(100vw - 16px));
+      max-height: min(50vh, 360px);
+      overflow: auto;
+      padding: 10px;
+      border: 1px solid #d4dbe5;
+      border-radius: 10px;
+      background: #ffffff;
+      box-shadow: 0 12px 30px rgba(0, 22, 56, 0.15);
+      color: #122034;
+      font: 13px/1.35 "Segoe UI", Tahoma, sans-serif;
+      pointer-events: auto;
+      display: none;
+    }
+
+    .correctormvp-panel[data-open="true"] {
+      display: block;
+    }
+
+    .correctormvp-panel-title {
+      margin: 0 0 8px;
+      font-weight: 700;
+    }
+
+    .correctormvp-panel-info {
+      margin: 0 0 8px;
+      color: #304055;
+    }
+
+    .correctormvp-language {
+      margin: 0 0 10px;
+      padding: 8px;
+      border: 1px solid #e1e8f0;
+      border-radius: 8px;
+      background: #f8fbff;
+    }
+
+    .correctormvp-language-label {
+      display: block;
+      margin: 0 0 6px;
+      font-weight: 700;
+      color: #17345c;
+    }
+
+    .correctormvp-language-select {
+      width: 100%;
+      border: 1px solid #c9d7e8;
+      border-radius: 8px;
+      background: #ffffff;
+      color: #17345c;
+      font: 13px/1.2 "Segoe UI", Tahoma, sans-serif;
+      padding: 7px 8px;
+    }
+
+    .correctormvp-language-meta {
+      margin-top: 6px;
+      color: #50637a;
+      font-size: 12px;
+    }
+
+    .correctormvp-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .correctormvp-item {
+      border: 1px solid #e1e8f0;
+      border-radius: 8px;
+      padding: 8px;
+      background: #f8fbff;
+    }
+
+    .correctormvp-fragment {
+      margin-bottom: 4px;
+      font-weight: 600;
+      color: #11223b;
+    }
+
+    .correctormvp-message {
+      margin-bottom: 4px;
+      color: #2c3d51;
+    }
+
+    .correctormvp-suggestions {
+      margin-bottom: 6px;
+      color: #40556e;
+    }
+
+    .correctormvp-replacements {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+
+    .correctormvp-replacement-btn {
+      border: 1px solid #c9d7e8;
+      border-radius: 999px;
+      background: #ffffff;
+      color: #17345c;
+      font: 600 12px/1 "Segoe UI", Tahoma, sans-serif;
+      padding: 7px 10px;
+      cursor: pointer;
+    }
+
+    .correctormvp-replacement-btn:hover {
+      background: #eef5ff;
+    }
+
+    .correctormvp-snippet {
+      margin-bottom: 6px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #1b3049;
+      font-family: Consolas, "Courier New", monospace;
+      word-break: break-word;
+    }
+
+    .correctormvp-snippet-hit {
+      color: #c1121f;
+      font-weight: 700;
+      background: rgba(214, 40, 40, 0.1);
+      border-radius: 3px;
+    }
+  `;
+
   const ALLOWED_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel"]);
 
-  // Estado en memoria del content script.
   let activeField = null;
   let debounceTimer = null;
   let retryTimer = null;
+  let overlayHostEl = null;
   let panelEl = null;
+  let badgeEl = null;
   let panelAnchorEl = null;
+  let panelOpen = false;
   let backendBackoffUntil = 0;
   let requestCounter = 0;
+  let observer = null;
+  let resizeObserver = null;
+  let currentText = "";
+  let currentMatches = [];
+  let panelNotice = "";
+  let currentLanguageMode = LANGUAGE_MODE_AUTO;
+  let lastResolvedLanguage = DEFAULT_LANGUAGE;
+  let storedDomainLanguage = null;
+  let languageLoadPromise = null;
+  const editorState = new WeakMap();
 
-  // Helper de log informativo.
   function log(...args) {
     console.log(LOG_PREFIX, ...args);
   }
 
-  // Helper de log de advertencia.
   function warn(...args) {
     console.warn(LOG_PREFIX, ...args);
   }
 
-  // Valida que un input sea de un tipo permitido.
+  function errorLog(...args) {
+    console.error(LOG_PREFIX, ...args);
+  }
+
+  function getFrameContext() {
+    const url = window.location.href;
+    const hostname = window.location.hostname;
+    const inIframe = window.self !== window.top;
+    let topAccess = true;
+
+    try {
+      void window.top.location.href;
+    } catch (error) {
+      topAccess = false;
+      warn("Sin acceso al contexto superior del iframe:", error);
+    }
+
+    return { url, hostname, inIframe, topAccess };
+  }
+
+  function getDomainStorageKey() {
+    const hostname = window.location.hostname || "unknown";
+    return `${LANGUAGE_STORAGE_PREFIX}${hostname}`;
+  }
+
+  function getLanguageLabel(language) {
+    if (language === "ca") {
+      return "Catal\u00E0";
+    }
+    if (language === "en-US") {
+      return "English";
+    }
+    return "Espa\u00F1ol";
+  }
+
+  function getEditorType(field) {
+    if (field instanceof HTMLTextAreaElement) {
+      return "textarea";
+    }
+    if (field instanceof HTMLInputElement) {
+      return `input:${(field.type || "text").toLowerCase()}`;
+    }
+    if (field instanceof HTMLElement && field.isContentEditable) {
+      return "contenteditable";
+    }
+    return "unknown";
+  }
+
+  function getEventTargetElement(event) {
+    if (event && typeof event.composedPath === "function") {
+      for (const node of event.composedPath()) {
+        if (node instanceof Element) {
+          return node;
+        }
+      }
+    }
+    return event && event.target instanceof Element ? event.target : null;
+  }
+
+  function resolveFieldFromComposedPath(event) {
+    if (!event || typeof event.composedPath !== "function") {
+      return null;
+    }
+
+    for (const node of event.composedPath()) {
+      if (!(node instanceof Element)) {
+        continue;
+      }
+
+      const resolved = resolveSupportedField(node);
+      if (resolved) {
+        return resolved;
+      }
+
+      const closestEditable = node.closest(
+        "textarea, input, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']"
+      );
+      if (closestEditable instanceof Element) {
+        const closestResolved = resolveSupportedField(closestEditable);
+        if (closestResolved) {
+          return closestResolved;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function getDeepActiveElement(root = document) {
+    let active = root && "activeElement" in root ? root.activeElement : null;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    return active instanceof Element ? active : null;
+  }
+
   function isAllowedInput(inputEl) {
     if (!(inputEl instanceof HTMLInputElement)) {
       return false;
     }
-    const inputType = (inputEl.type || "").toLowerCase();
-    return ALLOWED_INPUT_TYPES.has(inputType);
+    return ALLOWED_INPUT_TYPES.has((inputEl.type || "").toLowerCase());
   }
 
-  // Devuelve el contenedor contenteditable mas externo para evitar duplicados.
   function getEditableHost(element) {
     if (!(element instanceof HTMLElement) || !element.isContentEditable) {
       return null;
@@ -50,7 +318,6 @@
     return current;
   }
 
-  // Resuelve si el target del evento es un campo compatible para revisar.
   function resolveSupportedField(target) {
     if (!(target instanceof Element)) {
       return null;
@@ -78,28 +345,48 @@
     return null;
   }
 
-  // Indica si el campo usa value (input/textarea) en lugar de textContent.
+  function findSupportedFieldFromElement(element) {
+    let current = element;
+    while (current instanceof Element) {
+      const resolved = resolveSupportedField(current);
+      if (resolved) {
+        return resolved;
+      }
+      current = current.parentElement;
+    }
+    return null;
+  }
+
+  function resolveFieldFromEvent(event) {
+    return (
+      resolveFieldFromComposedPath(event) ||
+      findSupportedFieldFromElement(getEventTargetElement(event)) ||
+      findSupportedFieldFromElement(getDeepActiveElement())
+    );
+  }
+
   function isInputLike(field) {
     return field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement;
   }
 
-  // Indica si el campo es contenteditable real.
   function isContentEditableField(field) {
     return field instanceof HTMLElement && field.isContentEditable && !isInputLike(field);
   }
 
-  // Extrae texto plano del campo segun su tipo.
   function getFieldText(field) {
-    if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
+    if (isInputLike(field)) {
       return field.value || "";
     }
     if (isContentEditableField(field)) {
-      return field.textContent || "";
+      const visibleText =
+        typeof field.innerText === "string" && field.innerText.length > 0
+          ? field.innerText
+          : field.textContent || "";
+      return visibleText.replace(/\u00a0/g, " ");
     }
     return "";
   }
 
-  // Limpia timer del debounce de escritura.
   function clearDebounceTimer() {
     if (debounceTimer) {
       clearTimeout(debounceTimer);
@@ -107,7 +394,6 @@
     }
   }
 
-  // Limpia timer de reintento tras fallo de backend.
   function clearRetryTimer() {
     if (retryTimer) {
       clearTimeout(retryTimer);
@@ -115,11 +401,256 @@
     }
   }
 
-  // Elimina el panel flotante y listeners asociados de viewport.
-  function removePanel() {
+  function eventHitsOverlay(event) {
+    if (!overlayHostEl || !event || typeof event.composedPath !== "function") {
+      return false;
+    }
+    return event.composedPath().includes(overlayHostEl);
+  }
+
+  function clearPanelContent() {
     if (panelEl) {
-      panelEl.remove();
-      panelEl = null;
+      panelEl.textContent = "";
+    }
+  }
+
+  function createPanelTitle(text) {
+    const title = document.createElement("div");
+    title.className = "correctormvp-panel-title";
+    title.textContent = text;
+    return title;
+  }
+
+  function createPanelInfo(text) {
+    const info = document.createElement("div");
+    info.className = "correctormvp-panel-info";
+    info.textContent = text;
+    return info;
+  }
+
+  function createLanguageControls() {
+    const wrapper = document.createElement("div");
+    wrapper.className = "correctormvp-language";
+
+    const label = document.createElement("label");
+    label.className = "correctormvp-language-label";
+    label.textContent = "Idioma";
+    wrapper.appendChild(label);
+
+    const select = document.createElement("select");
+    select.className = "correctormvp-language-select";
+    [
+      { value: LANGUAGE_MODE_AUTO, label: "Auto" },
+      { value: "es-ES", label: "Espa\u00F1ol" },
+      { value: "ca", label: "Catal\u00E0" },
+      { value: "en-US", label: "English" }
+    ].forEach((optionDef) => {
+      const option = document.createElement("option");
+      option.value = optionDef.value;
+      option.textContent = optionDef.label;
+      option.selected = currentLanguageMode === optionDef.value;
+      select.appendChild(option);
+    });
+
+    select.addEventListener("change", async (event) => {
+      const nextValue =
+        event.target instanceof HTMLSelectElement ? event.target.value : LANGUAGE_MODE_AUTO;
+      await handleLanguageModeChange(nextValue);
+    });
+    wrapper.appendChild(select);
+
+    const meta = document.createElement("div");
+    meta.className = "correctormvp-language-meta";
+    meta.textContent =
+      currentLanguageMode === LANGUAGE_MODE_AUTO
+        ? `Auto activo. Enviando: ${getLanguageLabel(lastResolvedLanguage)} (${lastResolvedLanguage})`
+        : `Fijado manualmente: ${getLanguageLabel(currentLanguageMode)} (${currentLanguageMode})`;
+    wrapper.appendChild(meta);
+
+    return wrapper;
+  }
+
+  async function getStoredLanguageForDomain() {
+    if (!chrome.storage || !chrome.storage.local) {
+      return null;
+    }
+
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.get([getDomainStorageKey()], (result) => {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            warn("No se pudo leer idioma desde storage:", chrome.runtime.lastError.message);
+            resolve(null);
+            return;
+          }
+
+          const value = result ? result[getDomainStorageKey()] : null;
+          resolve(SUPPORTED_LANGUAGES.has(value) ? value : null);
+        });
+      } catch (error) {
+        warn("Error leyendo storage de idioma:", error);
+        resolve(null);
+      }
+    });
+  }
+
+  async function persistLanguageMode(mode) {
+    if (!chrome.storage || !chrome.storage.local) {
+      return;
+    }
+
+    const key = getDomainStorageKey();
+    try {
+      if (mode === LANGUAGE_MODE_AUTO) {
+        await new Promise((resolve) => {
+          chrome.storage.local.remove([key], () => resolve());
+        });
+        storedDomainLanguage = null;
+        return;
+      }
+
+      await new Promise((resolve) => {
+        chrome.storage.local.set({ [key]: mode }, () => resolve());
+      });
+      storedDomainLanguage = mode;
+    } catch (error) {
+      warn("No se pudo persistir idioma por dominio:", error);
+    }
+  }
+
+  async function loadLanguageMode() {
+    storedDomainLanguage = await getStoredLanguageForDomain();
+    currentLanguageMode = storedDomainLanguage || LANGUAGE_MODE_AUTO;
+    log("Idioma cargado para dominio", {
+      hostname: window.location.hostname,
+      storedDomainLanguage,
+      currentLanguageMode
+    });
+  }
+
+  function countMatches(text, patterns) {
+    const normalizedText = text.toLowerCase();
+    let count = 0;
+    patterns.forEach((pattern) => {
+      if (normalizedText.includes(pattern)) {
+        count += 1;
+      }
+    });
+    return count;
+  }
+
+  function countAccents(text) {
+    const matches = text.match(/[\u00E1\u00E9\u00ED\u00F3\u00FA\u00E0\u00E8\u00EC\u00F2\u00F9\u00E4\u00EB\u00EF\u00F6\u00FC]/gi);
+    return matches ? matches.length : 0;
+  }
+
+  function detectLanguageAuto(text) {
+    const sample = (text || "").slice(0, MAX_TEXT_LENGTH).toLowerCase();
+    const catalanHits = countMatches(sample, [
+      " per ",
+      " per\u00F2",
+      " aix\u00F2",
+      " tamb\u00E9",
+      " bon dia",
+      " si us plau"
+    ]);
+    const spanishHits = countMatches(sample, [
+      " que ",
+      " para ",
+      " como ",
+      " est\u00E1",
+      " tambi\u00E9n"
+    ]);
+    const englishHits = countMatches(sample, [
+      " the ",
+      " and ",
+      " with ",
+      " this ",
+      " that ",
+      " you "
+    ]);
+    const accentCount = countAccents(sample);
+    const hasCatalanMiddleDot = sample.includes("\u00B7");
+    const hasEnye = sample.includes("\u00F1");
+
+    if (hasCatalanMiddleDot || catalanHits >= 2) {
+      return { language: "ca", confidence: "high", reason: "catalan-heuristic" };
+    }
+
+    if (hasEnye || (spanishHits >= 2 && accentCount >= 1)) {
+      return { language: "es-ES", confidence: "high", reason: "spanish-heuristic" };
+    }
+
+    if (englishHits >= 2 && accentCount === 0) {
+      return { language: "en-US", confidence: "high", reason: "english-heuristic" };
+    }
+
+    const fallbackLanguage = storedDomainLanguage || lastResolvedLanguage || DEFAULT_LANGUAGE;
+    return { language: fallbackLanguage, confidence: "low", reason: "fallback-domain-or-default" };
+  }
+
+  function resolveLanguageForText(text) {
+    if (currentLanguageMode !== LANGUAGE_MODE_AUTO && SUPPORTED_LANGUAGES.has(currentLanguageMode)) {
+      lastResolvedLanguage = currentLanguageMode;
+      return currentLanguageMode;
+    }
+
+    const detection = detectLanguageAuto(text);
+    lastResolvedLanguage = detection.language;
+    if (DEBUG) {
+      log("DEBUG idioma auto", detection);
+    }
+    return detection.language;
+  }
+
+  async function handleLanguageModeChange(nextMode) {
+    currentLanguageMode =
+      nextMode === LANGUAGE_MODE_AUTO || SUPPORTED_LANGUAGES.has(nextMode)
+        ? nextMode
+        : LANGUAGE_MODE_AUTO;
+
+    await persistLanguageMode(currentLanguageMode);
+    log("Idioma actualizado", {
+      hostname: window.location.hostname,
+      mode: currentLanguageMode
+    });
+
+    renderResultsPanel();
+
+    if (activeField && activeField.isConnected) {
+      await runCheck(activeField, { trigger: "language-change" });
+      togglePanel(true);
+    }
+  }
+
+  function observeAnchorSize(anchorEl) {
+    if (!("ResizeObserver" in window)) {
+      return;
+    }
+
+    if (!resizeObserver) {
+      resizeObserver = new ResizeObserver(() => {
+        positionOverlay();
+      });
+    } else {
+      resizeObserver.disconnect();
+    }
+
+    if (anchorEl instanceof Element) {
+      resizeObserver.observe(anchorEl);
+    }
+  }
+
+  function removeOverlay() {
+    panelOpen = false;
+    panelEl = null;
+    badgeEl = null;
+    if (overlayHostEl) {
+      overlayHostEl.remove();
+      overlayHostEl = null;
+    }
+    if (resizeObserver) {
+      resizeObserver.disconnect();
     }
     if (panelAnchorEl) {
       window.removeEventListener("scroll", handleViewportChange, true);
@@ -128,146 +659,194 @@
     }
   }
 
-  // Reposiciona panel cuando cambia scroll/tamano de ventana.
   function handleViewportChange() {
-    positionPanel();
+    positionOverlay();
   }
 
-  // Crea el panel flotante si no existe y lo ancla al campo actual.
-  function ensurePanel(anchorEl) {
-    if (!panelEl) {
-      panelEl = document.createElement("div");
-      panelEl.className = "correctormvp-panel";
-      panelEl.setAttribute("role", "status");
-      document.documentElement.appendChild(panelEl);
+  function ensureOverlay(anchorEl) {
+    if (!overlayHostEl || !panelEl || !badgeEl) {
+      overlayHostEl = document.createElement("div");
+      overlayHostEl.dataset.correctormvpOverlay = "1";
+      overlayHostEl.style.all = "initial";
+      overlayHostEl.style.position = "fixed";
+      overlayHostEl.style.left = "0";
+      overlayHostEl.style.top = "0";
+      overlayHostEl.style.zIndex = "2147483647";
+      overlayHostEl.style.pointerEvents = "none";
+      overlayHostEl.style.width = "0";
+      overlayHostEl.style.height = "0";
+
+      const shadowRoot = overlayHostEl.attachShadow({ mode: "open" });
+      shadowRoot.innerHTML =
+        `<style>${PANEL_STYLES}</style>` +
+        `<button class="correctormvp-badge" type="button" data-state="hidden" aria-label="Mostrar errores">0</button>` +
+        `<div class="correctormvp-panel" role="status" data-open="false"></div>`;
+
+      badgeEl = shadowRoot.querySelector(".correctormvp-badge");
+      panelEl = shadowRoot.querySelector(".correctormvp-panel");
+      badgeEl.addEventListener("click", () => {
+        togglePanel();
+      });
+
+      const mountTarget = document.body || document.documentElement;
+      mountTarget.appendChild(overlayHostEl);
       window.addEventListener("scroll", handleViewportChange, true);
       window.addEventListener("resize", handleViewportChange, true);
     }
+
     panelAnchorEl = anchorEl;
-    positionPanel();
-    return panelEl;
+    observeAnchorSize(anchorEl);
+    positionOverlay();
   }
 
-  // Calcula posicion del panel evitando salir del viewport.
-  function positionPanel() {
-    if (!panelEl || !panelAnchorEl || !document.contains(panelAnchorEl)) {
+  function setBadgeCount(count) {
+    if (!badgeEl) {
       return;
     }
-    const rect = panelAnchorEl.getBoundingClientRect();
-    const maxWidth = Math.min(420, Math.max(260, window.innerWidth - 20));
 
+    if (typeof count !== "number") {
+      badgeEl.dataset.state = "hidden";
+      badgeEl.textContent = "0";
+      badgeEl.setAttribute("aria-label", "Sin resultados");
+      return;
+    }
+
+    const safeCount = Math.max(0, count);
+    badgeEl.dataset.state = safeCount > 0 ? "error" : "empty";
+    badgeEl.textContent = String(safeCount);
+    badgeEl.setAttribute(
+      "aria-label",
+      safeCount > 0 ? `${safeCount} errores detectados` : "Sin errores detectados"
+    );
+  }
+
+  function togglePanel(forceOpen) {
+    if (!panelEl) {
+      return;
+    }
+    panelOpen = typeof forceOpen === "boolean" ? forceOpen : !panelOpen;
+    panelEl.dataset.open = panelOpen ? "true" : "false";
+    positionOverlay();
+  }
+
+  function positionOverlay() {
+    if (!panelAnchorEl || !panelAnchorEl.isConnected || !badgeEl || !panelEl) {
+      return;
+    }
+
+    const rect = panelAnchorEl.getBoundingClientRect();
+    const badgeWidth = badgeEl.offsetWidth || 24;
+    const badgeHeight = badgeEl.offsetHeight || 24;
+    const badgeLeft = Math.min(window.innerWidth - badgeWidth - 8, Math.max(8, rect.right - badgeWidth));
+    const badgeTop = Math.max(8, Math.min(window.innerHeight - badgeHeight - 8, rect.top + 4));
+
+    badgeEl.style.left = `${Math.round(badgeLeft)}px`;
+    badgeEl.style.top = `${Math.round(badgeTop)}px`;
+
+    if (!panelOpen) {
+      return;
+    }
+
+    const maxWidth = Math.min(420, Math.max(260, window.innerWidth - 20));
     const defaultTop = rect.bottom + 8;
     const estimatedHeight = panelEl.offsetHeight || 220;
     const wouldOverflowBottom = defaultTop + estimatedHeight > window.innerHeight - 8;
     const top = wouldOverflowBottom
       ? Math.max(8, rect.top - estimatedHeight - 8)
       : defaultTop;
-
-    const left = Math.min(
-      window.innerWidth - maxWidth - 8,
-      Math.max(8, rect.left)
-    );
+    const left = Math.min(window.innerWidth - maxWidth - 8, Math.max(8, rect.left));
 
     panelEl.style.maxWidth = `${maxWidth}px`;
     panelEl.style.left = `${Math.round(left)}px`;
     panelEl.style.top = `${Math.round(top)}px`;
   }
 
-  // Fabrica titulo para el panel.
-  function createPanelTitle(text) {
-    const title = document.createElement("div");
-    title.className = "correctormvp-panel-title";
-    title.textContent = text;
-    return title;
+  function resetOverlayForField(field) {
+    ensureOverlay(field);
+    currentText = "";
+    currentMatches = [];
+    panelNotice = "";
+    clearPanelContent();
+    setBadgeCount(null);
+    togglePanel(false);
   }
 
-  // Fabrica texto informativo para el panel.
-  function createPanelInfo(text, extraClass = "") {
-    const info = document.createElement("div");
-    info.className = `correctormvp-panel-info ${extraClass}`.trim();
-    info.textContent = text;
-    return info;
+  function setPanelNotice(message) {
+    panelNotice = typeof message === "string" ? message : "";
   }
 
-  // Copia sugerencias al portapapeles si el navegador lo permite.
-  async function copyToClipboard(text) {
-    if (!text) {
-      return false;
+  function createSnippet(match, text) {
+    const snippet = document.createElement("div");
+    snippet.className = "correctormvp-snippet";
+
+    const offset = Number(match.offset);
+    const length = Number(match.length);
+    if (!Number.isFinite(offset) || !Number.isFinite(length) || offset < 0 || length <= 0) {
+      snippet.textContent = "(sin contexto)";
+      return snippet;
     }
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch (error) {
-      warn("No se pudo copiar al portapapeles:", error);
-      return false;
+
+    const start = Math.max(0, offset - 20);
+    const end = Math.min(text.length, offset + length + 20);
+    const before = text.slice(start, offset);
+    const hit = text.slice(offset, offset + length);
+    const after = text.slice(offset + length, end);
+
+    if (start > 0) {
+      snippet.appendChild(document.createTextNode("..."));
     }
+    snippet.appendChild(document.createTextNode(before));
+
+    const hitEl = document.createElement("span");
+    hitEl.className = "correctormvp-snippet-hit";
+    hitEl.textContent = hit || "(vacio)";
+    snippet.appendChild(hitEl);
+
+    snippet.appendChild(document.createTextNode(after));
+    if (end < text.length) {
+      snippet.appendChild(document.createTextNode("..."));
+    }
+
+    return snippet;
   }
 
-  // Muestra estado de backoff cuando backend no responde.
-  function showBackendUnavailablePanel(field, remainingMs) {
-    const panel = ensurePanel(field);
-    panel.textContent = "";
-
-    panel.appendChild(createPanelTitle("Backend no disponible"));
-    const seconds = Math.max(1, Math.ceil(remainingMs / 1000));
-    panel.appendChild(
-      createPanelInfo(`Reintentando en ~${seconds}s. Verifica FastAPI y LanguageTool.`)
-    );
-  }
-
-  // Renderiza lista de errores para input/textarea.
-  function renderMatchesPanel(field, text, matches) {
-    const panel = ensurePanel(field);
-    panel.textContent = "";
-
-    if (!Array.isArray(matches) || matches.length === 0) {
-      panel.appendChild(createPanelTitle("Sin errores detectados"));
-      panel.appendChild(createPanelInfo("No se encontraron problemas en el texto actual."));
+  function renderResultsPanel() {
+    if (!panelEl) {
       return;
     }
 
-    panel.appendChild(
-      createPanelTitle(`${matches.length} posible(s) error(es) detectado(s)`)
+    clearPanelContent();
+
+    panelEl.appendChild(createLanguageControls());
+
+    if (panelNotice) {
+      panelEl.appendChild(createPanelInfo(panelNotice));
+    }
+
+    if (currentMatches.length === 0) {
+      panelEl.appendChild(createPanelTitle("Sin errores detectados"));
+      panelEl.appendChild(createPanelInfo("No se encontraron problemas en el texto actual."));
+      positionOverlay();
+      return;
+    }
+
+    panelEl.appendChild(
+      createPanelTitle(`${currentMatches.length} posible(s) error(es) detectado(s)`)
     );
 
     const list = document.createElement("ul");
     list.className = "correctormvp-list";
 
-    matches.slice(0, 25).forEach((match, index) => {
+    currentMatches.slice(0, 25).forEach((match, index) => {
       const item = document.createElement("li");
       item.className = "correctormvp-item";
 
-      const rawOffset = Number(match.offset);
-      const rawLength = Number(match.length);
-      const hasValidRange =
-        Number.isFinite(rawOffset) &&
-        Number.isFinite(rawLength) &&
-        rawOffset >= 0 &&
-        rawLength > 0;
+      const title = document.createElement("div");
+      title.className = "correctormvp-fragment";
+      title.textContent = `${index + 1}. Contexto`;
+      item.appendChild(title);
 
-      const fragment = hasValidRange
-        ? text.slice(rawOffset, rawOffset + rawLength).trim() || "(fragmento vacio)"
-        : "(sin fragmento)";
-
-      const replacements = Array.isArray(match.replacements)
-        ? match.replacements
-            .map((replacement) =>
-              replacement && typeof replacement.value === "string"
-                ? replacement.value
-                : ""
-            )
-            .filter(Boolean)
-        : [];
-
-      const suggestionText =
-        replacements.length > 0
-          ? replacements.slice(0, 3).join(" | ")
-          : "Sin sugerencias";
-
-      const fragmentEl = document.createElement("div");
-      fragmentEl.className = "correctormvp-fragment";
-      fragmentEl.textContent = `${index + 1}. "${fragment}"`;
-      item.appendChild(fragmentEl);
+      item.appendChild(createSnippet(match, currentText));
 
       const messageEl = document.createElement("div");
       messageEl.className = "correctormvp-message";
@@ -277,98 +856,191 @@
           : "Sin detalle del error";
       item.appendChild(messageEl);
 
+      const replacements = Array.isArray(match.replacements)
+        ? match.replacements
+            .map((replacement) =>
+              replacement && typeof replacement.value === "string" ? replacement.value : ""
+            )
+            .filter(Boolean)
+        : [];
+
       const suggestionsEl = document.createElement("div");
       suggestionsEl.className = "correctormvp-suggestions";
-      suggestionsEl.textContent = `Sugerencias: ${suggestionText}`;
+      suggestionsEl.textContent = replacements.length > 0 ? "Sugerencias:" : "Sin sugerencias";
       item.appendChild(suggestionsEl);
 
-      const statusEl = document.createElement("div");
-      statusEl.className = "correctormvp-copy-status";
-      item.appendChild(statusEl);
-
-      const actionBtn = document.createElement("button");
-      actionBtn.className = "correctormvp-copy-btn";
-      actionBtn.type = "button";
-
       if (replacements.length > 0) {
-        actionBtn.textContent = "Copiar 1ra sugerencia";
-        actionBtn.addEventListener("click", async () => {
-          const copied = await copyToClipboard(replacements[0]);
-          statusEl.textContent = copied
-            ? `Copiado: ${replacements[0]}`
-            : `Sugerencia: ${replacements[0]}`;
+        const replacementsEl = document.createElement("div");
+        replacementsEl.className = "correctormvp-replacements";
+
+        replacements.slice(0, 3).forEach((replacement) => {
+          const actionBtn = document.createElement("button");
+          actionBtn.className = "correctormvp-replacement-btn";
+          actionBtn.type = "button";
+          actionBtn.textContent = replacement;
+          actionBtn.addEventListener("click", async () => {
+            await applySuggestion(panelAnchorEl, match, replacement, index);
+          });
+          replacementsEl.appendChild(actionBtn);
         });
-      } else {
-        actionBtn.textContent = "Mostrar sugerencia";
-        actionBtn.addEventListener("click", () => {
-          statusEl.textContent = "No hay sugerencias para este error.";
-        });
+
+        item.appendChild(replacementsEl);
       }
 
-      item.appendChild(actionBtn);
       list.appendChild(item);
     });
 
-    panel.appendChild(list);
-    positionPanel();
+    panelEl.appendChild(list);
+    positionOverlay();
   }
 
-  // Elimina marcas previas en contenteditable y restaura nodos de texto originales.
-  function clearContentEditableHighlights(rootEl) {
-    if (!rootEl || !(rootEl instanceof HTMLElement)) {
-      return;
-    }
-    const marks = rootEl.querySelectorAll(
-      "span.correctormvp-highlight[data-correctormvp='1']"
+  function showBackendUnavailablePanel(field, remainingMs) {
+    ensureOverlay(field);
+    currentText = "";
+    currentMatches = [];
+    setPanelNotice("");
+    clearPanelContent();
+    setBadgeCount(null);
+    panelEl.appendChild(createPanelTitle("Backend no disponible"));
+    panelEl.appendChild(
+      createPanelInfo(
+        `Reintentando en ~${Math.max(1, Math.ceil(remainingMs / 1000))}s. Verifica FastAPI y LanguageTool.`
+      )
     );
-    marks.forEach((mark) => {
-      const parent = mark.parentNode;
-      if (!parent) {
-        return;
+    togglePanel(true);
+  }
+
+  function sendCheckRequest(text, language) {
+    return new Promise((resolve) => {
+      try {
+        if (!chrome.runtime || typeof chrome.runtime.sendMessage !== "function") {
+          errorLog("chrome.runtime.sendMessage no disponible en este contexto.");
+          resolve({
+            ok: false,
+            error: "RUNTIME_UNAVAILABLE",
+            detail: "chrome.runtime.sendMessage no disponible"
+          });
+          return;
+        }
+
+        log("Enviando mensaje al background", {
+          textLength: text.length,
+          language
+        });
+
+        chrome.runtime.sendMessage(
+          {
+            type: "CORRECTOR_MVP_CHECK",
+            payload: { text, language }
+          },
+          (response) => {
+            if (chrome.runtime.lastError) {
+              errorLog("Error enviando mensaje al background:", chrome.runtime.lastError.message);
+              resolve({
+                ok: false,
+                error: "RUNTIME_ERROR",
+                detail: chrome.runtime.lastError.message || "Runtime error"
+              });
+              return;
+            }
+            if (!response) {
+              warn("Respuesta vacia del background.");
+              resolve({ ok: false, error: "EMPTY_RESPONSE" });
+              return;
+            }
+            log("Respuesta recibida del background", {
+              ok: response.ok === true,
+              matchCount:
+                response &&
+                response.data &&
+                Array.isArray(response.data.matches)
+                  ? response.data.matches.length
+                  : null
+            });
+            resolve(response);
+          }
+        );
+      } catch (error) {
+        errorLog("Error lanzando sendMessage:", error);
+        resolve({
+          ok: false,
+          error: "SENDMESSAGE_THROW",
+          detail: error instanceof Error ? error.message : String(error)
+        });
       }
-      while (mark.firstChild) {
-        parent.insertBefore(mark.firstChild, mark);
-      }
-      parent.removeChild(mark);
     });
-    rootEl.normalize();
   }
 
-  // Une rangos superpuestos para no generar marcas fragmentadas.
-  function mergeSegments(segments, maxLength) {
-    const clean = segments
-      .map((seg) => ({
-        start: Math.max(0, Math.min(maxLength, seg.start)),
-        end: Math.max(0, Math.min(maxLength, seg.end))
-      }))
-      .filter((seg) => seg.end > seg.start)
-      .sort((a, b) => a.start - b.start || a.end - b.end);
-
-    if (clean.length === 0) {
-      return [];
-    }
-
-    const merged = [clean[0]];
-    for (let i = 1; i < clean.length; i += 1) {
-      const current = clean[i];
-      const last = merged[merged.length - 1];
-      if (current.start <= last.end) {
-        last.end = Math.max(last.end, current.end);
-      } else {
-        merged.push(current);
-      }
-    }
-    return merged;
-  }
-
-  // Aplica subrayado ondulado sobre rangos detectados en contenteditable.
-  function applyHighlightsToContentEditable(rootEl, matches) {
-    clearContentEditableHighlights(rootEl);
-
-    if (!Array.isArray(matches) || matches.length === 0) {
+  function saveEditorState(field, text, matches) {
+    if (!(field instanceof Element)) {
       return;
     }
+    editorState.set(field, {
+      analyzedText: text,
+      matches: Array.isArray(matches) ? matches : []
+    });
+  }
 
+  function getEditorState(field) {
+    return field instanceof Element ? editorState.get(field) || null : null;
+  }
+
+  function dispatchEditorEvents(field) {
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function adjustSelectionAfterReplace(start, end, replaceStart, replaceEnd, replacementLength) {
+    const removedLength = replaceEnd - replaceStart;
+    const delta = replacementLength - removedLength;
+
+    function adjustPoint(point) {
+      if (point <= replaceStart) {
+        return point;
+      }
+      if (point >= replaceEnd) {
+        return point + delta;
+      }
+      return replaceStart + replacementLength;
+    }
+
+    return {
+      start: adjustPoint(start),
+      end: adjustPoint(end)
+    };
+  }
+
+  function applyReplacementToInputLike(field, match, replacement) {
+    const value = field.value || "";
+    const start = Number(match.offset);
+    const length = Number(match.length);
+    if (!Number.isFinite(start) || !Number.isFinite(length) || start < 0 || length < 0) {
+      throw new Error("Rango invalido para aplicar en input/textarea.");
+    }
+
+    const end = Math.min(value.length, start + length);
+    const selectionStart = typeof field.selectionStart === "number" ? field.selectionStart : end;
+    const selectionEnd = typeof field.selectionEnd === "number" ? field.selectionEnd : end;
+    const nextValue = value.slice(0, start) + replacement + value.slice(end);
+
+    field.value = nextValue;
+
+    const adjusted = adjustSelectionAfterReplace(
+      selectionStart,
+      selectionEnd,
+      start,
+      end,
+      replacement.length
+    );
+
+    if (typeof field.setSelectionRange === "function") {
+      field.setSelectionRange(adjusted.start, adjusted.end);
+    }
+
+    dispatchEditorEvents(field);
+  }
+
+  function getContentEditableTextNodes(rootEl) {
     const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
     const textNodes = [];
     let currentOffset = 0;
@@ -387,111 +1059,150 @@
       currentOffset += value.length;
     }
 
-    if (textNodes.length === 0) {
+    return textNodes;
+  }
+
+  function locateContentEditableRange(rootEl, start, end) {
+    const textNodes = getContentEditableTextNodes(rootEl);
+    let startEntry = null;
+    let endEntry = null;
+
+    textNodes.forEach((entry) => {
+      if (!startEntry && start >= entry.start && start <= entry.end) {
+        startEntry = entry;
+      }
+      if (!endEntry && end >= entry.start && end <= entry.end) {
+        endEntry = entry;
+      }
+    });
+
+    if (!startEntry || !endEntry) {
+      return null;
+    }
+
+    const range = document.createRange();
+    range.setStart(startEntry.node, start - startEntry.start);
+    range.setEnd(endEntry.node, end - endEntry.start);
+    return range;
+  }
+
+  function applyReplacementToContentEditable(field, match, replacement) {
+    const activeElement = document.activeElement;
+    if (activeElement instanceof Element && field.contains(activeElement)) {
+      setPanelNotice("Haz click fuera para aplicar en este editor.");
+      renderResultsPanel();
+      return false;
+    }
+
+    const text = getFieldText(field);
+    const start = Number(match.offset);
+    const length = Number(match.length);
+    if (!Number.isFinite(start) || !Number.isFinite(length) || start < 0 || length < 0) {
+      throw new Error("Rango invalido para aplicar en contenteditable.");
+    }
+
+    const end = Math.min(text.length, start + length);
+    const range = locateContentEditableRange(field, start, end);
+
+    if (range) {
+      range.deleteContents();
+      range.insertNode(document.createTextNode(replacement));
+      dispatchEditorEvents(field);
+      return true;
+    }
+
+    field.textContent = text.slice(0, start) + replacement + text.slice(end);
+    setPanelNotice("MVP: se pierde formato al aplicar esta correccion.");
+    dispatchEditorEvents(field);
+    return true;
+  }
+
+  function resolveMatchAfterRefresh(previousMatch, fallbackIndex, refreshedMatches) {
+    if (!Array.isArray(refreshedMatches) || refreshedMatches.length === 0) {
+      return null;
+    }
+
+    const byMessage = refreshedMatches.find(
+      (candidate) =>
+        candidate &&
+        previousMatch &&
+        candidate.message === previousMatch.message &&
+        candidate.length === previousMatch.length
+    );
+    if (byMessage) {
+      return byMessage;
+    }
+
+    return refreshedMatches[fallbackIndex] || refreshedMatches[0] || null;
+  }
+
+  async function applySuggestion(field, match, replacement, matchIndex) {
+    if (!field || !field.isConnected) {
       return;
     }
 
-    const nodeSegments = new Map();
+    const liveText = getFieldText(field).slice(0, MAX_TEXT_LENGTH);
+    const savedState = getEditorState(field);
+    let targetMatch = match;
 
-    matches.forEach((match) => {
-      const matchOffset = Number(match.offset);
-      const matchLength = Number(match.length);
-      if (
-        !Number.isFinite(matchOffset) ||
-        !Number.isFinite(matchLength) ||
-        matchOffset < 0 ||
-        matchLength <= 0
-      ) {
+    if (!savedState || savedState.analyzedText !== liveText) {
+      log("Texto cambio desde el ultimo analisis; reanalizando antes de aplicar.");
+      setPanelNotice("Reanalizando antes de aplicar...");
+      renderResultsPanel();
+      await runCheck(field, { trigger: "apply-refresh" });
+
+      const refreshedState = getEditorState(field);
+      targetMatch = resolveMatchAfterRefresh(
+        match,
+        matchIndex,
+        refreshedState ? refreshedState.matches : []
+      );
+
+      if (!targetMatch) {
+        setPanelNotice("No se pudo reconciliar el error. Intenta de nuevo.");
+        renderResultsPanel();
         return;
       }
+    }
 
-      const matchEnd = matchOffset + matchLength;
-      textNodes.forEach((entry) => {
-        const overlapStart = Math.max(matchOffset, entry.start);
-        const overlapEnd = Math.min(matchEnd, entry.end);
-        if (overlapEnd <= overlapStart) {
+    log("Aplicando sugerencia", {
+      editor: getEditorType(field),
+      replacement,
+      offset: targetMatch.offset,
+      length: targetMatch.length
+    });
+
+    try {
+      if (isInputLike(field)) {
+        applyReplacementToInputLike(field, targetMatch, replacement);
+      } else if (isContentEditableField(field)) {
+        const applied = applyReplacementToContentEditable(field, targetMatch, replacement);
+        if (!applied) {
           return;
         }
-        const localStart = overlapStart - entry.start;
-        const localEnd = overlapEnd - entry.start;
-        if (!nodeSegments.has(entry.node)) {
-          nodeSegments.set(entry.node, []);
-        }
-        nodeSegments.get(entry.node).push({ start: localStart, end: localEnd });
-      });
-    });
-
-    nodeSegments.forEach((segments, textNode) => {
-      const value = textNode.nodeValue || "";
-      const merged = mergeSegments(segments, value.length);
-      if (merged.length === 0) {
-        return;
+      } else {
+        throw new Error("Tipo de editor no soportado para aplicar.");
       }
 
-      const fragment = document.createDocumentFragment();
-      let cursor = 0;
-
-      merged.forEach((seg) => {
-        if (seg.start > cursor) {
-          fragment.appendChild(document.createTextNode(value.slice(cursor, seg.start)));
-        }
-        const mark = document.createElement("span");
-        mark.className = "correctormvp-highlight";
-        mark.dataset.correctormvp = "1";
-        mark.textContent = value.slice(seg.start, seg.end);
-        fragment.appendChild(mark);
-        cursor = seg.end;
-      });
-
-      if (cursor < value.length) {
-        fragment.appendChild(document.createTextNode(value.slice(cursor)));
+      if (!panelNotice || panelNotice === "Reanalizando antes de aplicar...") {
+        setPanelNotice("");
       }
-
-      if (textNode.parentNode) {
-        textNode.parentNode.replaceChild(fragment, textNode);
-      }
-    });
+      await runCheck(field, { trigger: "apply" });
+      togglePanel(true);
+    } catch (error) {
+      errorLog("Error aplicando sugerencia:", error);
+      setPanelNotice(
+        error instanceof Error ? error.message : "No se pudo aplicar la sugerencia."
+      );
+      renderResultsPanel();
+    }
   }
 
-  // Envia request al service worker y normaliza errores de runtime.
-  function sendCheckRequest(text, language) {
-    return new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(
-          {
-            type: "CORRECTOR_MVP_CHECK",
-            payload: {
-              text,
-              language
-            }
-          },
-          (response) => {
-            if (chrome.runtime.lastError) {
-              resolve({
-                ok: false,
-                error: chrome.runtime.lastError.message || "RUNTIME_ERROR"
-              });
-              return;
-            }
-            if (!response) {
-              resolve({ ok: false, error: "EMPTY_RESPONSE" });
-              return;
-            }
-            resolve(response);
-          }
-        );
-      } catch (error) {
-        resolve({ ok: false, error: String(error) });
-      }
-    });
-  }
-
-  // Programa reintento una vez termine el backoff.
   function scheduleRetry(field) {
     clearRetryTimer();
     const waitMs = Math.max(backendBackoffUntil - Date.now(), 0) + 50;
     retryTimer = setTimeout(() => {
-      if (!field || !document.contains(field)) {
+      if (!field || !field.isConnected) {
         return;
       }
 
@@ -500,10 +1211,9 @@
       }
 
       if (isInputLike(field)) {
-        if (activeField !== field) {
-          return;
+        if (activeField === field) {
+          runCheck(field, { trigger: "retry" });
         }
-        runCheck(field, { trigger: "retry", allowHighlight: false });
         return;
       }
 
@@ -512,62 +1222,61 @@
           document.activeElement instanceof Element &&
           field.contains(document.activeElement);
         if (!focusedInside) {
-          runCheck(field, { trigger: "retry-blur", allowHighlight: true });
+          runCheck(field, { trigger: "retry-blur" });
         }
       }
     }, waitMs);
   }
 
-  // Ejecuta revision de texto para el campo indicado.
   async function runCheck(field, options) {
-    if (!field || !document.contains(field)) {
+    if (!field || !field.isConnected) {
       return;
     }
 
-    // Extrae texto y aplica limite maximo por solicitud.
-    const rawText = getFieldText(field);
-    const text = rawText.slice(0, MAX_TEXT_LENGTH);
+    if (languageLoadPromise) {
+      await languageLoadPromise;
+    }
+
+    ensureOverlay(field);
+
+    const text = getFieldText(field).slice(0, MAX_TEXT_LENGTH);
+    const language = resolveLanguageForText(text);
     if (!text.trim()) {
-      if (isInputLike(field)) {
-        const panel = ensurePanel(field);
-        panel.textContent = "";
-        panel.appendChild(createPanelTitle("Sin texto para revisar"));
-      } else if (isContentEditableField(field)) {
-        clearContentEditableHighlights(field);
+      currentText = "";
+      currentMatches = [];
+      lastResolvedLanguage = currentLanguageMode === LANGUAGE_MODE_AUTO ? DEFAULT_LANGUAGE : currentLanguageMode;
+      clearPanelContent();
+      panelEl.appendChild(createLanguageControls());
+      panelEl.appendChild(createPanelTitle("Sin texto para revisar"));
+      setBadgeCount(0);
+      if (panelOpen) {
+        positionOverlay();
       }
       return;
     }
 
     const now = Date.now();
-    // Si el backend esta en backoff, mostrar estado y reintentar luego.
     if (now < backendBackoffUntil) {
-      if (isInputLike(field)) {
-        showBackendUnavailablePanel(field, backendBackoffUntil - now);
-      }
+      showBackendUnavailablePanel(field, backendBackoffUntil - now);
       scheduleRetry(field);
       return;
     }
 
-    // Token incremental para descartar respuestas antiguas.
     const requestId = ++requestCounter;
     log(
-      `Enviando revision (${text.length} chars, trigger=${options.trigger || "manual"})`
+      `Enviando revision (${text.length} chars, trigger=${options.trigger || "manual"}, editor=${getEditorType(field)}, language=${language})`
     );
 
-    const response = await sendCheckRequest(text, DEFAULT_LANGUAGE);
-
+    const response = await sendCheckRequest(text, language);
     if (requestId !== requestCounter) {
       log("Respuesta obsoleta descartada.");
       return;
     }
 
     if (!response.ok) {
-      // Ante error se activa backoff para evitar spam al backend.
       backendBackoffUntil = Date.now() + BACKOFF_MS;
-      warn("Backend no disponible:", response.error || response.detail || "sin detalle");
-      if (isInputLike(field)) {
-        showBackendUnavailablePanel(field, BACKOFF_MS);
-      }
+      warn("Fallo en messaging/backend:", response.error || response.detail || "sin detalle");
+      showBackendUnavailablePanel(field, BACKOFF_MS);
       scheduleRetry(field);
       return;
     }
@@ -575,36 +1284,39 @@
     backendBackoffUntil = 0;
     clearRetryTimer();
 
-    // Formato defensivo de salida.
     const matches =
-      response.data && Array.isArray(response.data.matches)
-        ? response.data.matches
-        : [];
+      response.data && Array.isArray(response.data.matches) ? response.data.matches : [];
 
-    if (isInputLike(field)) {
-      renderMatchesPanel(field, text, matches);
-      return;
-    }
+    currentText = text;
+    currentMatches = matches;
+    saveEditorState(field, text, matches);
+    setBadgeCount(matches.length);
+    renderResultsPanel();
 
-    if (options.allowHighlight && isContentEditableField(field)) {
-      applyHighlightsToContentEditable(field, matches);
-      log(`Marcados ${matches.length} error(es) en contenteditable (blur).`);
+    if (DEBUG) {
+      log("DEBUG resultado", {
+        count: matches.length,
+        firstErrors: matches.slice(0, 3).map((match) => ({
+          message: match && match.message,
+          offset: match && match.offset,
+          length: match && match.length
+        }))
+      });
     }
   }
 
-  // Programa revision con debounce al escribir.
   function scheduleDebouncedCheck(field) {
     clearDebounceTimer();
     debounceTimer = setTimeout(() => {
-      runCheck(field, { trigger: "debounce", allowHighlight: false });
+      runCheck(field, { trigger: "debounce" });
     }, DEBOUNCE_MS);
   }
 
-  // Detecta foco en campos soportados y actualiza estado activo.
   function handleFocusIn(event) {
-    const field = resolveSupportedField(event.target);
+    const field = resolveFieldFromEvent(event);
     if (!field) {
-      if (!(event.target instanceof Node) || !panelEl || !panelEl.contains(event.target)) {
+      const targetNode = event.target instanceof Node ? event.target : null;
+      if ((!targetNode || !panelEl || !panelEl.contains(targetNode)) && !eventHitsOverlay(event)) {
         activeField = null;
         clearDebounceTimer();
       }
@@ -612,24 +1324,25 @@
     }
 
     const changedField = activeField !== field;
+    activeField = field;
+
     if (changedField) {
       clearDebounceTimer();
-      if (panelAnchorEl && panelAnchorEl !== field) {
-        removePanel();
-      }
+      resetOverlayForField(field);
+    } else {
+      ensureOverlay(field);
+      positionOverlay();
     }
 
-    activeField = field;
-    if (isContentEditableField(field)) {
-      clearContentEditableHighlights(field);
-      removePanel();
-    }
-    log("Campo activo:", field.tagName.toLowerCase());
+    log("Campo activo detectado:", {
+      editor: getEditorType(field),
+      tag: field.tagName.toLowerCase(),
+      iframe: getFrameContext().inIframe
+    });
   }
 
-  // Maneja input y dispara debounce o limpieza de highlights.
   function handleInput(event) {
-    const field = resolveSupportedField(event.target);
+    const field = resolveFieldFromEvent(event);
     if (!field) {
       return;
     }
@@ -637,17 +1350,11 @@
     activeField = field;
     if (isInputLike(field)) {
       scheduleDebouncedCheck(field);
-      return;
-    }
-
-    if (isContentEditableField(field)) {
-      clearContentEditableHighlights(field);
     }
   }
 
-  // En contenteditable revisa al perder foco para no alterar edicion activa.
   function handleBlur(event) {
-    const field = resolveSupportedField(event.target);
+    const field = resolveFieldFromEvent(event);
     if (!field || !isContentEditableField(field)) {
       return;
     }
@@ -657,44 +1364,114 @@
       const focusedInside =
         document.activeElement instanceof Element &&
         field.contains(document.activeElement);
-      if (focusedInside) {
-        return;
+      if (!focusedInside) {
+        runCheck(field, { trigger: "blur" });
       }
-      runCheck(field, { trigger: "blur", allowHighlight: true });
     }, 0);
   }
 
-  // Cierra panel si el click ocurre fuera del panel y del campo ancla.
+  function collectEditableElements(rootNode) {
+    const editableElements = [];
+    if (!(rootNode instanceof Element) && !(rootNode instanceof DocumentFragment)) {
+      return editableElements;
+    }
+
+    if (rootNode instanceof Element) {
+      const selfResolved = resolveSupportedField(rootNode);
+      if (selfResolved) {
+        editableElements.push(selfResolved);
+      }
+    }
+
+    if ("querySelectorAll" in rootNode) {
+      rootNode
+        .querySelectorAll(
+          "textarea, input, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']"
+        )
+        .forEach((node) => {
+          const resolved = resolveSupportedField(node);
+          if (resolved && !editableElements.includes(resolved)) {
+            editableElements.push(resolved);
+          }
+        });
+    }
+
+    return editableElements;
+  }
+
+  function startMutationObserver() {
+    if (!(document.documentElement instanceof Element)) {
+      warn("No se pudo iniciar MutationObserver: documentElement no disponible.");
+      return;
+    }
+
+    if (observer) {
+      observer.disconnect();
+    }
+
+    observer = new MutationObserver((mutations) => {
+      mutations.forEach((mutation) => {
+        mutation.addedNodes.forEach((node) => {
+          const editables = collectEditableElements(node);
+          if (editables.length > 0) {
+            log(
+              `Detectados ${editables.length} editor(es) dinamicos`,
+              editables.slice(0, 5).map((field) => getEditorType(field))
+            );
+          }
+        });
+      });
+    });
+
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+  }
+
   function handleDocumentClick(event) {
-    if (!panelEl) {
+    if (!panelEl || !panelOpen) {
+      return;
+    }
+    if (eventHitsOverlay(event)) {
       return;
     }
     if (!(event.target instanceof Node)) {
       return;
     }
-    if (panelEl.contains(event.target)) {
-      return;
-    }
     if (panelAnchorEl && panelAnchorEl.contains(event.target)) {
       return;
     }
-    if (activeField && activeField.contains(event.target)) {
-      return;
-    }
-    removePanel();
+    togglePanel(false);
   }
 
-  // Inicializa listeners globales del content script.
   function init() {
+    log("Inicializando content script", getFrameContext());
     document.addEventListener("focusin", handleFocusIn, true);
     document.addEventListener("input", handleInput, true);
     document.addEventListener("blur", handleBlur, true);
     document.addEventListener("click", handleDocumentClick, true);
+    startMutationObserver();
     window.addEventListener("beforeunload", () => {
-      removePanel();
+      removeOverlay();
       clearDebounceTimer();
       clearRetryTimer();
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
     });
+
+    try {
+      void document.documentElement;
+    } catch (error) {
+      errorLog("Error de permisos inicializando content script:", error);
+    }
+
+    languageLoadPromise = loadLanguageMode().catch((error) => {
+      warn("No se pudo cargar idioma inicial:", error);
+    });
+
     log("Content script activo.");
   }
 

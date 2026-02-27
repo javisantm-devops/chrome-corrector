@@ -66,6 +66,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const text = typeof payload.text === "string" ? payload.text : "";
   const language =
     typeof payload.language === "string" ? payload.language : DEFAULT_LANGUAGE;
+  const senderUrl =
+    sender && sender.url ? sender.url : sender && sender.origin ? sender.origin : "unknown";
+
+  log("Background recibe solicitud", {
+    senderUrl,
+    textLength: text.length,
+    language
+  });
 
   // Si no hay texto util, devolver resultado vacio inmediatamente.
   if (!text.trim()) {
@@ -76,6 +84,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Ejecuta request async y responde al content script.
   checkWithBackend(text, language)
     .then((data) => {
+      log("Background responde OK", {
+        senderUrl,
+        matchCount: Array.isArray(data.matches) ? data.matches.length : 0
+      });
       sendResponse({ ok: true, data });
     })
     .catch((error) => {

@@ -1,8 +1,29 @@
-/* Contenedor principal del panel flotante de resultados. */
+/* Estilos espejo del overlay flotante para mantenimiento y depuracion.
+   El render real va encapsulado en Shadow DOM desde content.js. */
+
+.correctormvp-badge {
+  position: fixed;
+  z-index: 2147483647;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid #d4dbe5;
+  border-radius: 999px;
+  background: #7b8796;
+  box-shadow: 0 8px 20px rgba(0, 22, 56, 0.18);
+  color: #ffffff;
+  font: 700 12px/22px "Segoe UI", Tahoma, sans-serif;
+  text-align: center;
+}
+
+.correctormvp-badge[data-state="error"] {
+  background: #d62828;
+  border-color: #b61d1d;
+}
+
 .correctormvp-panel {
   position: fixed;
   z-index: 2147483647;
-  box-sizing: border-box;
   width: min(420px, calc(100vw - 16px));
   max-height: min(50vh, 360px);
   overflow: auto;
@@ -12,25 +33,50 @@
   background: #ffffff;
   box-shadow: 0 12px 30px rgba(0, 22, 56, 0.15);
   color: #122034;
-  font-size: 13px;
-  line-height: 1.35;
-  font-family: "Segoe UI", Tahoma, sans-serif;
+  font: 13px/1.35 "Segoe UI", Tahoma, sans-serif;
 }
 
-/* Titulo principal del panel. */
 .correctormvp-panel-title {
   margin: 0 0 8px;
   font-weight: 700;
-  font-size: 13px;
 }
 
-/* Texto secundario/informativo del panel. */
 .correctormvp-panel-info {
-  color: #304055;
   margin: 0 0 8px;
+  color: #304055;
 }
 
-/* Lista de errores detectados. */
+.correctormvp-language {
+  margin: 0 0 10px;
+  padding: 8px;
+  border: 1px solid #e1e8f0;
+  border-radius: 8px;
+  background: #f8fbff;
+}
+
+.correctormvp-language-label {
+  display: block;
+  margin: 0 0 6px;
+  font-weight: 700;
+  color: #17345c;
+}
+
+.correctormvp-language-select {
+  width: 100%;
+  border: 1px solid #c9d7e8;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #17345c;
+  font: 13px/1.2 "Segoe UI", Tahoma, sans-serif;
+  padding: 7px 8px;
+}
+
+.correctormvp-language-meta {
+  margin-top: 6px;
+  color: #50637a;
+  font-size: 12px;
+}
+
 .correctormvp-list {
   margin: 0;
   padding: 0;
@@ -40,7 +86,6 @@
   gap: 8px;
 }
 
-/* Tarjeta individual por cada coincidencia/error. */
 .correctormvp-item {
   border: 1px solid #e1e8f0;
   border-radius: 8px;
@@ -48,54 +93,56 @@
   background: #f8fbff;
 }
 
-/* Fragmento de texto problemático. */
 .correctormvp-fragment {
+  margin-bottom: 4px;
   font-weight: 600;
   color: #11223b;
-  margin-bottom: 4px;
 }
 
-/* Mensaje explicativo del error. */
 .correctormvp-message {
   margin-bottom: 4px;
   color: #2c3d51;
 }
 
-/* Texto de sugerencias propuestas por LanguageTool. */
 .correctormvp-suggestions {
   margin-bottom: 6px;
   color: #40556e;
 }
 
-/* Boton de accion para copiar/mostrar sugerencias. */
-.correctormvp-copy-btn {
-  border: 1px solid #9eb5d1;
+.correctormvp-replacements {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.correctormvp-replacement-btn {
+  border: 1px solid #c9d7e8;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #17345c;
+  font: 600 12px/1 "Segoe UI", Tahoma, sans-serif;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+
+.correctormvp-replacement-btn:hover {
+  background: #eef5ff;
+}
+
+.correctormvp-snippet {
+  margin-bottom: 6px;
+  padding: 6px 8px;
   border-radius: 6px;
   background: #ffffff;
-  color: #15345a;
-  padding: 4px 8px;
-  cursor: pointer;
-  font-size: 12px;
+  color: #1b3049;
+  font-family: Consolas, "Courier New", monospace;
+  word-break: break-word;
 }
 
-/* Estado hover del boton de accion. */
-.correctormvp-copy-btn:hover {
-  background: #edf4fd;
-}
-
-/* Linea de estado para confirmar copiado o mensajes de ayuda. */
-.correctormvp-copy-status {
-  margin-bottom: 6px;
-  color: #0f5132;
-  font-size: 12px;
-  min-height: 16px;
-}
-
-/* Subrayado ondulado aplicado en contenteditable al perder foco. */
-.correctormvp-highlight {
-  text-decoration-line: underline;
-  text-decoration-color: #d62828;
-  text-decoration-style: wavy;
-  text-decoration-thickness: 2px;
-  text-decoration-skip-ink: none;
+.correctormvp-snippet-hit {
+  color: #c1121f;
+  font-weight: 700;
+  background: rgba(214, 40, 40, 0.1);
+  border-radius: 3px;
 }
