@@ -8,6 +8,8 @@
   const LANGUAGE_STORAGE_PREFIX = "correctormvp.language.";
   const LANGUAGE_MODE_AUTO = "auto";
   const DEBUG = globalThis.DEBUG === true;
+  const EDITABLE_SELECTOR =
+    "textarea, input[type='text'], input[type='search'], input[type='email'], input[type='url'], input[type='tel'], [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only'], [role='textbox']";
   const PANEL_STYLES = `
     .correctormvp-badge {
       position: fixed;
@@ -175,8 +177,7 @@
 
   const ALLOWED_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel"]);
 
-  let activeField = null;
-  let debounceTimer = null;
+  let activeEditable = null;
   let retryTimer = null;
   let overlayHostEl = null;
   let panelEl = null;
@@ -195,6 +196,8 @@
   let storedDomainLanguage = null;
   let languageLoadPromise = null;
   const editorState = new WeakMap();
+  const debounceTimers = new WeakMap();
+  const warnedErrorTypes = new Set();
 
   function log(...args) {
     console.log(LOG_PREFIX, ...args);
@@ -208,20 +211,29 @@
     console.error(LOG_PREFIX, ...args);
   }
 
-  function getFrameContext() {
-    const url = window.location.href;
-    const hostname = window.location.hostname;
-    const inIframe = window.self !== window.top;
-    let topAccess = true;
-
-    try {
-      void window.top.location.href;
-    } catch (error) {
-      topAccess = false;
-      warn("Sin acceso al contexto superior del iframe:", error);
+  function warnOnce(type, ...args) {
+    if (warnedErrorTypes.has(type)) {
+      return;
     }
+    warnedErrorTypes.add(type);
+    warn(...args);
+  }
 
-    return { url, hostname, inIframe, topAccess };
+  function getFrameContext() {
+    try {
+      return {
+        url: window.location.href,
+        hostname: window.location.hostname,
+        inIframe: window !== window.top
+      };
+    } catch (error) {
+      warnOnce("frame-context", "No se pudo resolver el contexto del frame:", error);
+      return {
+        url: "",
+        hostname: "",
+        inIframe: true
+      };
+    }
   }
 
   function getDomainStorageKey() {
@@ -244,7 +256,10 @@
       return "textarea";
     }
     if (field instanceof HTMLInputElement) {
-      return `input:${(field.type || "text").toLowerCase()}`;
+      return "input";
+    }
+    if (field instanceof HTMLElement && field.getAttribute("role") === "textbox") {
+      return field.isContentEditable ? "contenteditable" : "role=textbox";
     }
     if (field instanceof HTMLElement && field.isContentEditable) {
       return "contenteditable";
@@ -261,35 +276,6 @@
       }
     }
     return event && event.target instanceof Element ? event.target : null;
-  }
-
-  function resolveFieldFromComposedPath(event) {
-    if (!event || typeof event.composedPath !== "function") {
-      return null;
-    }
-
-    for (const node of event.composedPath()) {
-      if (!(node instanceof Element)) {
-        continue;
-      }
-
-      const resolved = resolveSupportedField(node);
-      if (resolved) {
-        return resolved;
-      }
-
-      const closestEditable = node.closest(
-        "textarea, input, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']"
-      );
-      if (closestEditable instanceof Element) {
-        const closestResolved = resolveSupportedField(closestEditable);
-        if (closestResolved) {
-          return closestResolved;
-        }
-      }
-    }
-
-    return null;
   }
 
   function getDeepActiveElement(root = document) {
@@ -318,6 +304,10 @@
     return current;
   }
 
+  function isRoleTextbox(element) {
+    return element instanceof HTMLElement && element.getAttribute("role") === "textbox";
+  }
+
   function resolveSupportedField(target) {
     if (!(target instanceof Element)) {
       return null;
@@ -331,15 +321,17 @@
       return target;
     }
 
+    if (isRoleTextbox(target)) {
+      return target;
+    }
+
     if (target instanceof HTMLElement && target.isContentEditable) {
       return getEditableHost(target);
     }
 
-    const editable = target.closest(
-      "[contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']"
-    );
-    if (editable instanceof HTMLElement && editable.isContentEditable) {
-      return getEditableHost(editable);
+    const editable = target.closest(EDITABLE_SELECTOR);
+    if (editable instanceof HTMLElement || editable instanceof HTMLTextAreaElement || editable instanceof HTMLInputElement) {
+      return resolveSupportedField(editable);
     }
 
     return null;
@@ -357,12 +349,42 @@
     return null;
   }
 
-  function resolveFieldFromEvent(event) {
-    return (
-      resolveFieldFromComposedPath(event) ||
-      findSupportedFieldFromElement(getEventTargetElement(event)) ||
-      findSupportedFieldFromElement(getDeepActiveElement())
-    );
+  function getEditableFromEvent(event) {
+    try {
+      if (event && typeof event.composedPath === "function") {
+        for (const node of event.composedPath()) {
+          if (!(node instanceof Element)) {
+            continue;
+          }
+          const resolved = resolveSupportedField(node);
+          if (resolved) {
+            return resolved;
+          }
+        }
+      }
+
+      const targetElement = getEventTargetElement(event);
+      if (targetElement) {
+        const closestEditable = targetElement.closest(EDITABLE_SELECTOR);
+        const resolvedClosest = resolveSupportedField(closestEditable || targetElement);
+        if (resolvedClosest) {
+          return resolvedClosest;
+        }
+      }
+
+      const activeElement = getDeepActiveElement();
+      if (activeElement) {
+        const activeClosest = activeElement.closest(EDITABLE_SELECTOR);
+        const resolvedActive = resolveSupportedField(activeClosest || activeElement);
+        if (resolvedActive) {
+          return resolvedActive;
+        }
+      }
+    } catch (error) {
+      warnOnce("get-editable-from-event", "No se pudo resolver el editor activo:", error);
+    }
+
+    return null;
   }
 
   function isInputLike(field) {
@@ -370,7 +392,11 @@
   }
 
   function isContentEditableField(field) {
-    return field instanceof HTMLElement && field.isContentEditable && !isInputLike(field);
+    return (
+      field instanceof HTMLElement &&
+      !isInputLike(field) &&
+      (field.isContentEditable || isRoleTextbox(field))
+    );
   }
 
   function getFieldText(field) {
@@ -387,10 +413,14 @@
     return "";
   }
 
-  function clearDebounceTimer() {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
+  function clearDebounceTimer(field) {
+    if (!(field instanceof Element)) {
+      return;
+    }
+    const timerId = debounceTimers.get(field);
+    if (timerId) {
+      clearTimeout(timerId);
+      debounceTimers.delete(field);
     }
   }
 
@@ -617,8 +647,8 @@
 
     renderResultsPanel();
 
-    if (activeField && activeField.isConnected) {
-      await runCheck(activeField, { trigger: "language-change" });
+    if (activeEditable && activeEditable.isConnected) {
+      await runCheck(activeEditable, { trigger: "language-change" });
       togglePanel(true);
     }
   }
@@ -1211,7 +1241,7 @@
       }
 
       if (isInputLike(field)) {
-        if (activeField === field) {
+        if (activeEditable === field) {
           runCheck(field, { trigger: "retry" });
         }
         return;
@@ -1239,12 +1269,26 @@
 
     ensureOverlay(field);
 
+    clearDebounceTimer(field);
+
     const text = getFieldText(field).slice(0, MAX_TEXT_LENGTH);
     const language = resolveLanguageForText(text);
-    if (!text.trim()) {
+    if (DEBUG) {
+      const frameContext = getFrameContext();
+      log("DEBUG editor event", {
+        hostname: frameContext.hostname,
+        inIframe: frameContext.inIframe,
+        editor: getEditorType(field),
+        textLength: text.length,
+        trigger: options.trigger || "manual"
+      });
+    }
+
+    if (text.trim().length < 2) {
       currentText = "";
       currentMatches = [];
-      lastResolvedLanguage = currentLanguageMode === LANGUAGE_MODE_AUTO ? DEFAULT_LANGUAGE : currentLanguageMode;
+      lastResolvedLanguage =
+        currentLanguageMode === LANGUAGE_MODE_AUTO ? DEFAULT_LANGUAGE : currentLanguageMode;
       clearPanelContent();
       panelEl.appendChild(createLanguageControls());
       panelEl.appendChild(createPanelTitle("Sin texto para revisar"));
@@ -1305,61 +1349,98 @@
     }
   }
 
-  function scheduleDebouncedCheck(field) {
-    clearDebounceTimer();
-    debounceTimer = setTimeout(() => {
-      runCheck(field, { trigger: "debounce" });
+  function scheduleDebouncedCheck(field, trigger) {
+    if (!(field instanceof Element)) {
+      return;
+    }
+
+    clearDebounceTimer(field);
+    const timerId = setTimeout(() => {
+      debounceTimers.delete(field);
+      runCheck(field, { trigger });
     }, DEBOUNCE_MS);
+    debounceTimers.set(field, timerId);
   }
 
   function handleFocusIn(event) {
-    const field = resolveFieldFromEvent(event);
+    let field = null;
+    try {
+      field = getEditableFromEvent(event);
+    } catch (error) {
+      warnOnce("handle-focusin", "Error procesando focusin:", error);
+    }
+
     if (!field) {
       const targetNode = event.target instanceof Node ? event.target : null;
       if ((!targetNode || !panelEl || !panelEl.contains(targetNode)) && !eventHitsOverlay(event)) {
-        activeField = null;
-        clearDebounceTimer();
+        clearDebounceTimer(activeEditable);
+        activeEditable = null;
       }
       return;
     }
 
-    const changedField = activeField !== field;
-    activeField = field;
+    const previousEditable = activeEditable;
+    const changedField = activeEditable !== field;
+    activeEditable = field;
 
     if (changedField) {
-      clearDebounceTimer();
+      clearDebounceTimer(previousEditable);
       resetOverlayForField(field);
     } else {
       ensureOverlay(field);
       positionOverlay();
     }
 
-    log("Campo activo detectado:", {
-      editor: getEditorType(field),
-      tag: field.tagName.toLowerCase(),
-      iframe: getFrameContext().inIframe
-    });
+    if (DEBUG) {
+      const frameContext = getFrameContext();
+      log("DEBUG focus editor", {
+        hostname: frameContext.hostname,
+        inIframe: frameContext.inIframe,
+        editor: getEditorType(field)
+      });
+    }
   }
 
-  function handleInput(event) {
-    const field = resolveFieldFromEvent(event);
-    if (!field) {
-      return;
-    }
+  function handleEditingEvent(event) {
+    try {
+      const field = getEditableFromEvent(event);
+      if (!field) {
+        return;
+      }
 
-    activeField = field;
-    if (isInputLike(field)) {
-      scheduleDebouncedCheck(field);
+      activeEditable = field;
+      ensureOverlay(field);
+
+      if (DEBUG) {
+        const frameContext = getFrameContext();
+        log("DEBUG trigger editor", {
+          hostname: frameContext.hostname,
+          inIframe: frameContext.inIframe,
+          editor: getEditorType(field),
+          textLength: getFieldText(field).slice(0, MAX_TEXT_LENGTH).length,
+          trigger: event.type
+        });
+      }
+
+      scheduleDebouncedCheck(field, event.type);
+    } catch (error) {
+      warnOnce(`editing-event:${event.type}`, `Error procesando ${event.type}:`, error);
     }
   }
 
   function handleBlur(event) {
-    const field = resolveFieldFromEvent(event);
+    let field = null;
+    try {
+      field = getEditableFromEvent(event);
+    } catch (error) {
+      warnOnce("handle-blur", "Error procesando blur:", error);
+    }
+
     if (!field || !isContentEditableField(field)) {
       return;
     }
 
-    clearDebounceTimer();
+    clearDebounceTimer(field);
     setTimeout(() => {
       const focusedInside =
         document.activeElement instanceof Element &&
@@ -1385,9 +1466,7 @@
 
     if ("querySelectorAll" in rootNode) {
       rootNode
-        .querySelectorAll(
-          "textarea, input, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']"
-        )
+        .querySelectorAll(EDITABLE_SELECTOR)
         .forEach((node) => {
           const resolved = resolveSupportedField(node);
           if (resolved && !editableElements.includes(resolved)) {
@@ -1410,17 +1489,33 @@
     }
 
     observer = new MutationObserver((mutations) => {
-      mutations.forEach((mutation) => {
-        mutation.addedNodes.forEach((node) => {
-          const editables = collectEditableElements(node);
-          if (editables.length > 0) {
-            log(
-              `Detectados ${editables.length} editor(es) dinamicos`,
-              editables.slice(0, 5).map((field) => getEditorType(field))
-            );
-          }
+      try {
+        mutations.forEach((mutation) => {
+          mutation.addedNodes.forEach((node) => {
+            const editables = collectEditableElements(node);
+            if (DEBUG && editables.length > 0) {
+              log(
+                `DEBUG editores dinamicos: ${editables.length}`,
+                editables.slice(0, 5).map((field) => getEditorType(field))
+              );
+            }
+          });
         });
-      });
+
+        if (activeEditable && !activeEditable.isConnected) {
+          clearDebounceTimer(activeEditable);
+          activeEditable = null;
+          removeOverlay();
+          return;
+        }
+
+        if (activeEditable && activeEditable.isConnected) {
+          ensureOverlay(activeEditable);
+          positionOverlay();
+        }
+      } catch (error) {
+        warnOnce("mutation-observer", "Error observando cambios dinamicos:", error);
+      }
     });
 
     observer.observe(document.documentElement, {
@@ -1448,13 +1543,17 @@
   function init() {
     log("Inicializando content script", getFrameContext());
     document.addEventListener("focusin", handleFocusIn, true);
-    document.addEventListener("input", handleInput, true);
+    document.addEventListener("beforeinput", handleEditingEvent, true);
+    document.addEventListener("input", handleEditingEvent, true);
+    document.addEventListener("paste", handleEditingEvent, true);
+    document.addEventListener("compositionend", handleEditingEvent, true);
+    document.addEventListener("keyup", handleEditingEvent, true);
     document.addEventListener("blur", handleBlur, true);
     document.addEventListener("click", handleDocumentClick, true);
     startMutationObserver();
     window.addEventListener("beforeunload", () => {
       removeOverlay();
-      clearDebounceTimer();
+      clearDebounceTimer(activeEditable);
       clearRetryTimer();
       if (observer) {
         observer.disconnect();
